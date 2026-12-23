@@ -280,6 +280,65 @@ The stages write JSON next to the cached maps: `paper_protocol.json` (PAUC/PAP, 
 PAUC/PAP with chance, TIoU) and `liu_ma_0.25.json` (spatial AUC/AP on the Liu & Ma frames
 with chance, TIoU_sub, random/full-frame baselines).
 
+#### Random-patch baseline
+
+Every spatial AUC/AP and TIoU value is reported beside the score of the *same maps with
+their patches shuffled*: one random permutation of the 64 positions per video, applied to
+all its frames, repeated `--random_draws` times (default 20, `0` skips it). AUC has a fixed
+chance level, but TIoU does not: it depends on how many patches a map activates and on the
+temporal gate. Shuffling keeps both, so each threshold and top-k gets the number it has to
+beat.
+
+```
+TIoU-bbox (%) @ 0.7 (legacy, json-gt): <value>  [n=...]  random patches <mean> +- <std>
+```
+
+The JSON files store it under `random`, in the same layout as the metrics.
+`patch_evaluation_generic.py` reports it too, and writes the same JSON with `--output`.
+
+#### Mean and std over seeds
+
+Train with `--seed 2022`, `2023` and `2024` (checkpoints are named by seed, so one
+`--model_path` holds all three), run the stages once per seed, then aggregate:
+
+```bash
+for SEED in 2022 2023 2024; do
+    RUN=${EXP}_${SEED}
+    python eval/export_frame_scores.py \
+        --model_dir outputs/$EXP --model_file urdmu_model_$SEED.pkl \
+        --dataset ucf --data_variant $VARIANT \
+        --output predictions/${RUN}_frame_scores.json --save_snippet_features
+    python eval/patch_evaluation_sst.py \
+        --model_dir outputs/$EXP \
+        --stp_file dtfe_model_$SEED.pkl --spatial_file spatial_urdmu_model_$SEED.pkl \
+        --frame_scores predictions/${RUN}_frame_scores.json \
+        --snippet_features predictions/${RUN}_frame_scores_snippet_features.npz \
+        --video_root $VIDEO_ROOT --data_variant $VARIANT \
+        --patch_gt frame_label/$VARIANT/ucf_gt_patches_0.25.npz \
+        --bbox_annotations annotations/$VARIANT/merged_ucf_crime_0.25_quantized.json \
+        --video_sizes annotations/$VARIANT/ucf_video_sizes.json \
+        --output_dir outputs/patch_eval_$RUN --patch_thresholds 0.1 0.3 0.5 0.7
+    python eval/patch_evaluation_liu_ma.py \
+        --patch_preds outputs/patch_eval_$RUN/patch_preds.npy \
+        --frame_scores predictions/${RUN}_frame_scores.json \
+        --metadata outputs/patch_eval_$RUN/metadata.json \
+        --liu_ma_dir frame_label/$VARIANT --overlap 0.25 --topk 5 10 25 \
+        --output outputs/patch_eval_$RUN/liu_ma_0.25.json
+done
+
+python eval/aggregate_seeds.py \
+    --results outputs/patch_eval_${EXP}_202[234]/paper_protocol.json \
+    --output outputs/${EXP}_seeds_full.json
+python eval/aggregate_seeds.py \
+    --results outputs/patch_eval_${EXP}_202[234]/liu_ma_0.25.json \
+    --output outputs/${EXP}_seeds_liu_ma.json
+```
+
+`margin over random` subtracts each seed's own random-patch mean before averaging. Read
+this column first: a configuration localizes only if its margin is clearly larger than the
+spread over seeds. `youden` rows line up the per-seed optimal patch threshold, which is a
+different number for every seed.
+
 ### Letterbox-free UCF-Crime
 
 1462/1900 UCF-Crime videos contain black bars, and spatial heads learn to avoid them.
@@ -301,6 +360,16 @@ Train and evaluate on it with `--data_variant noletterbox`. `noletterbox_gt.py -
 is the important check: with full-frame crops it must reproduce the original patch GT,
 quantized boxes and Liu & Ma pickles bit-for-bit, which is also the executable record of
 how the released patch GT was constructed.
+
+### Tests
+
+```bash
+pip install pytest
+python -m pytest tests
+```
+
+They run in seconds on synthetic videos and scores plus the shipped annotations; no GPU,
+dataset or checkpoint is needed.
 
 ### Compare original vs quantized boxes
 

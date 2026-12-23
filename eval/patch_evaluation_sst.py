@@ -28,6 +28,7 @@ from eval.patch_metrics import (
     build_gt_bboxes_from_annotations,
     evaluate_patch_localization,
     find_optimal_threshold_youden,
+    json_ready,
     load_bbox_annotations,
     load_patch_gt,
     load_video_sizes,
@@ -291,6 +292,8 @@ def main():
     parser.add_argument("--output_dir", type=str, default="outputs/patch_eval")
     parser.add_argument("--temporal_threshold", type=float, default=None)
     parser.add_argument("--patch_thresholds", type=float, nargs="+", default=[0.5, 0.1, 0.7])
+    parser.add_argument("--random_draws", type=int, default=20,
+                        help="Draws of the random-patch baseline (patches shuffled per video); 0 skips it")
     add_bool_arg(parser, "cross_attention", True)
     add_bool_arg(parser, "motion_loss", True)
     parser.add_argument("--motion_aware_type", type=str, default="time-reversal")
@@ -499,11 +502,12 @@ def main():
         patch_size=PATCH_SIZE,
         image_size=args.image_size[0],
         gt_bboxes=gt_bboxes,
+        random_draws=args.random_draws,
     )
     results["temporal_threshold"] = temporal_threshold
-    results["tiou"] = {f"{k:.6g}": v for k, v in results["tiou"].items()}
+    results["optimal_patch_threshold"] = opt_patch
     with open(os.path.join(args.output_dir, "paper_protocol.json"), "w") as f:
-        json.dump(results, f, indent=2)
+        json.dump(json_ready(results), f, indent=2)
 
 
 if __name__ == "__main__":

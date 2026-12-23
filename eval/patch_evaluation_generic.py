@@ -18,7 +18,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from eval.gt_alignment import check_patch_gt_alignment
+from eval.gt_alignment import check_patch_gt_alignment, load_reference_boxes
 from eval.patch_metrics import (
     DEFAULT_BBOX_ANNOTATIONS,
     add_bool_arg,
@@ -130,7 +130,7 @@ def main():
         )
     check_patch_gt_alignment(
         patch_gt, patches_per_frame, video_names, frames_count,
-        load_bbox_annotations(args.bbox_annotations or DEFAULT_BBOX_ANNOTATIONS[args.dataset]),
+        load_reference_boxes(args.bbox_annotations, DEFAULT_BBOX_ANNOTATIONS[args.dataset]),
     )
 
     if len(frame_scores) != int(np.sum(frames_count)):

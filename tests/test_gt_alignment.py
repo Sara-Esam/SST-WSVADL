@@ -11,6 +11,7 @@ from eval.gt_alignment import (
     GTAlignmentError,
     check_gt_alignment,
     check_patch_gt_alignment,
+    load_reference_boxes,
     load_temporal_intervals,
     video_key,
 )
@@ -94,6 +95,14 @@ def test_frame_gt_checks():
 def test_normal_check_works_without_intervals():
     with pytest.raises(GTAlignmentError, match="normal"):
         check_gt_alignment([0, 1, 0, 1], ["a", "b"], [2, 2], [False, True])
+
+
+def test_reference_boxes_are_optional_only_when_not_requested(tmp_path):
+    missing = str(tmp_path / "missing.json")
+    assert load_reference_boxes("", missing) == {}
+    assert load_reference_boxes("", str(ROOT / BOXES))
+    with pytest.raises(FileNotFoundError):
+        load_reference_boxes(missing, str(ROOT / BOXES))
 
 
 def test_xd_names_with_dots_match_their_intervals():

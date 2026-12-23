@@ -13,6 +13,8 @@ from collections import defaultdict
 
 import numpy as np
 
+from eval.patch_metrics import load_bbox_annotations
+
 
 TOLERANCE = 16  # frames; one snippet, covers rounding and 0- vs 1-based frame numbers
 
@@ -143,6 +145,19 @@ def is_normal_name(name):
     """Normal test videos by file name: UCF 'Normal_', MSAD 'MSAD_normal_', XD 'label_A'."""
     name = str(name)
     return "normal" in name.lower() or name.endswith("label_A")
+
+
+def load_reference_boxes(path, default_path):
+    """
+    Box annotations to compare patch GT with: the given file, else the dataset default.
+
+    `--bbox_annotations ''` must work without any box file, so a missing default only
+    skips the interval comparison. A missing file that was asked for is an error.
+    """
+    if not path and not os.path.exists(default_path):
+        print(f"Note: {default_path} not found; patch GT is not compared with annotated intervals")
+        return {}
+    return load_bbox_annotations(path or default_path)
 
 
 def check_patch_gt_alignment(patch_gt, patches_per_frame, video_names,

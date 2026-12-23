@@ -26,6 +26,7 @@ from eval.patch_metrics import (
     build_gt_bboxes_from_annotations,
     evaluate_patch_localization,
     find_optimal_threshold_youden,
+    json_ready,
     load_bbox_annotations,
     load_patch_gt,
     load_video_sizes,
@@ -66,6 +67,9 @@ def main():
     parser.add_argument("--temporal_threshold", type=float, default=None,
                         help="Override Youden threshold stored in the frame-scores JSON")
     parser.add_argument("--patch_thresholds", type=float, nargs="+", default=[0.5, 0.1, 0.7])
+    parser.add_argument("--random_draws", type=int, default=20,
+                        help="Draws of the random-patch baseline (patches shuffled per video); 0 skips it")
+    parser.add_argument("--output", type=str, default=None, help="Write results to this JSON")
     add_bool_arg(
         parser,
         "anomaly_frames_only",
@@ -170,7 +174,7 @@ def main():
         )
         print(f"GT bboxes loaded from {bbox_path}")
 
-    evaluate_patch_localization(
+    results = evaluate_patch_localization(
         patch_scores=patch_preds,
         frame_scores=frame_scores,
         patch_gt=patch_gt,
@@ -184,7 +188,15 @@ def main():
         patch_size=patch_size,
         image_size=image_size,
         gt_bboxes=gt_bboxes,
+        random_draws=args.random_draws,
     )
+    results["temporal_threshold"] = temporal_threshold
+    results["optimal_patch_threshold"] = opt_patch
+    if args.output:
+        os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
+        with open(args.output, "w") as f:
+            json.dump(json_ready(results), f, indent=2)
+        print(f"Wrote {args.output}")
 
 
 if __name__ == "__main__":

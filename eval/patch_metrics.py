@@ -265,7 +265,42 @@ def build_gt_bboxes_from_annotations(
     return out
 
 
-def _frame_ious(
+def patches_to_bboxes(patches, patch_size=16, image_size=128):
+    """patches_to_bbox for every row of (N, side*side): (N, 4) xyxy, NaN where no patch is active."""
+    patches = np.asarray(patches)
+    n, side = len(patches), image_size // patch_size
+    grid = patches.reshape(n, side, side) > 0
+    rows, cols = grid.any(axis=2), grid.any(axis=1)
+    x1, y1 = cols.argmax(axis=1), rows.argmax(axis=1)
+    x2 = side - cols[:, ::-1].argmax(axis=1)
+    y2 = side - rows[:, ::-1].argmax(axis=1)
+    boxes = np.stack([x1, y1, x2, y2], axis=1).astype(np.float64) * patch_size
+    boxes[~rows.any(axis=1)] = np.nan
+    return boxes
+
+
+def boxes_to_array(boxes):
+    """List of xyxy boxes or None -> (N, 4) float array with NaN rows for None."""
+    if isinstance(boxes, np.ndarray):
+        return boxes
+    empty = [np.nan] * 4
+    return np.array([empty if b is None else b for b in boxes], dtype=np.float64).reshape(-1, 4)
+
+
+def compute_bbox_ious(boxes1, boxes2):
+    """compute_bbox_iou for paired (N, 4) boxes; NaN rows (no box) score 0."""
+    w = np.minimum(boxes1[:, 2], boxes2[:, 2]) - np.maximum(boxes1[:, 0], boxes2[:, 0])
+    h = np.minimum(boxes1[:, 3], boxes2[:, 3]) - np.maximum(boxes1[:, 1], boxes2[:, 1])
+    ious = np.zeros(len(boxes1), dtype=np.float64)
+    hit = (w > 0) & (h > 0)     # False for NaN
+    b1, b2, inter = boxes1[hit], boxes2[hit], (w * h)[hit]
+    area1 = (b1[:, 2] - b1[:, 0]) * (b1[:, 3] - b1[:, 1])
+    area2 = (b2[:, 2] - b2[:, 0]) * (b2[:, 3] - b2[:, 1])
+    ious[hit] = inter / (area1 + area2 - inter)
+    return ious
+
+
+def frame_ious(
     preds,
     gts,
     mode="bbox",
@@ -274,33 +309,23 @@ def _frame_ious(
     gt_bboxes_frame=None,
 ):
     """Per-frame IoU; -1 where GT has no active patches / no GT box."""
-    n_frames = preds.shape[0]
-    ious = np.empty(n_frames, dtype=np.float64)
-    gt_sum = gts.sum(axis=1) if gts is not None else None
-    for j in range(n_frames):
-        if mode == "bbox" and gt_bboxes_frame is not None:
-            gt_box = gt_bboxes_frame[j]
-            if gt_box is None:
-                ious[j] = -1.0
-                continue
-            ious[j] = compute_bbox_iou(
-                patches_to_bbox(preds[j], patch_size, image_size),
-                gt_box,
-            )
-            continue
+    preds = np.asarray(preds, dtype=np.float64)
+    ious = np.full(len(preds), -1.0)
+    if mode == "bbox" and gt_bboxes_frame is not None:
+        gt_boxes = boxes_to_array(gt_bboxes_frame)
+        has_gt = ~np.isnan(gt_boxes[:, 0])
+        gt_boxes = gt_boxes[has_gt]
+    else:
+        gts = np.asarray(gts, dtype=np.float64)
+        has_gt = gts.sum(axis=1) > 0
+        gt_boxes = patches_to_bboxes(gts[has_gt], patch_size, image_size) if mode == "bbox" else None
 
-        if gt_sum[j] == 0:
-            ious[j] = -1.0
-            continue
-        if mode == "bbox":
-            ious[j] = compute_bbox_iou(
-                patches_to_bbox(preds[j], patch_size, image_size),
-                patches_to_bbox(gts[j], patch_size, image_size),
-            )
-        else:
-            p = preds[j]
-            g = gts[j]
-            ious[j] = np.sum(p * g) / (np.sum(p + g - p * g) + 1e-6)
+    p = preds[has_gt]
+    if mode == "bbox":
+        ious[has_gt] = compute_bbox_ious(patches_to_bboxes(p, patch_size, image_size), gt_boxes)
+    else:
+        g = gts[has_gt]
+        ious[has_gt] = (p * g).sum(axis=1) / ((p + g - p * g).sum(axis=1) + 1e-6)
     return ious
 
 
@@ -360,7 +385,7 @@ def compute_tiou(
         if gt_bboxes is not None:
             gt_slice = gt_bboxes[frame_cursor:frame_cursor + int(n_frames)]
 
-        ious = _frame_ious(
+        ious = frame_ious(
             preds,
             gts,
             mode=iou_mode,
@@ -385,6 +410,92 @@ def compute_tiou(
     return float(np.mean(tiou_values)), len(tiou_values)
 
 
+def shuffle_patches(scores, groups, rng):
+    """
+    Random-patch counterpart of (N, P) patch scores: the same values, moved to random patches.
+
+    One permutation of the P patch positions is drawn per group (video) and applied to
+    all of its frames. The prediction keeps everything except where it points: the
+    score distribution, the number of patches above any threshold, and how steady the
+    map is over time. Drawing per video rather than per frame leaves the expected
+    score unchanged but gives an honest spread, since frames of a video share their GT.
+    """
+    scores = np.asarray(scores)
+    names, group_of = np.unique(np.asarray(groups), return_inverse=True)
+    perms = np.argsort(rng.random((len(names), scores.shape[1])), axis=1)
+    return np.take_along_axis(scores, perms[group_of.reshape(-1)], axis=1)
+
+
+def summarize_draws(values):
+    """Mean and sample std over random draws."""
+    return {"mean": float(np.mean(values)), "std": float(np.std(values, ddof=1))}
+
+
+def random_patch_baseline(
+    patch_scores,
+    frame_scores,
+    patch_gt,
+    frames_count_per_video,
+    video_names,
+    temporal_threshold,
+    patches_per_frame,
+    patch_thresholds,
+    n_draws=20,
+    seed=0,
+    gt_bboxes=None,
+    **tiou_kwargs,
+):
+    """
+    Spatial PAUC/PAP and TIoU of the same predictions with patches shuffled per video.
+
+    TIoU has no fixed chance level: it depends on how many patches a map activates and
+    on the temporal gate. Shuffling keeps both, so each threshold gets the random score
+    it has to beat. Returns the layout of evaluate_patch_localization, with a
+    {"mean", "std"} over draws at every leaf.
+    """
+    if n_draws < 2:
+        raise ValueError(f"n_draws must be at least 2 to give a std, got {n_draws}")
+    counts = np.asarray(frames_count_per_video, dtype=np.int64)
+    video_of_frame = np.repeat(np.arange(len(counts)), counts)
+    # Normal videos have no GT and do not enter TIoU, so shuffling them changes nothing.
+    keep_video = np.array(["normal" not in n.lower() for n in video_names])
+    keep = keep_video[video_of_frame]
+    scores = np.asarray(patch_scores).reshape(-1, patches_per_frame)[keep]
+    gt = np.asarray(patch_gt).reshape(-1, patches_per_frame)[keep]
+    temporal = np.asarray(frame_scores)[keep]
+    groups = video_of_frame[keep]
+    names = [n for n, k in zip(video_names, keep_video) if k]
+    if gt_bboxes is not None:
+        gt_bboxes = boxes_to_array(gt_bboxes)[keep]
+
+    rng = np.random.default_rng(seed)
+    paucs, paps = [], []
+    tious = {thr: [] for thr in patch_thresholds}
+    for _ in range(n_draws):
+        shuffled = shuffle_patches(scores, groups, rng)
+        pauc, pap, _ = compute_spatial_pauc_pap(shuffled, gt, patches_per_frame)
+        paucs.append(pauc)
+        paps.append(pap)
+        for thr in patch_thresholds:
+            tiou, _ = compute_tiou(
+                shuffled.reshape(-1), temporal, gt.reshape(-1), counts[keep_video], names,
+                temporal_threshold=temporal_threshold, patch_threshold=thr,
+                patches_per_frame=patches_per_frame, gt_bboxes=gt_bboxes, **tiou_kwargs,
+            )
+            tious[thr].append(tiou)
+    return {"n_draws": n_draws, "spatial_pauc": summarize_draws(paucs),
+            "spatial_pap": summarize_draws(paps),
+            "tiou": {thr: summarize_draws(v) for thr, v in tious.items()}}
+
+
+def json_ready(results):
+    """Results of evaluate_patch_localization with thresholds as string keys."""
+    out = dict(results, tiou={f"{k:.6g}": v for k, v in results["tiou"].items()})
+    if "random" in results:
+        out["random"] = json_ready(results["random"])
+    return out
+
+
 def evaluate_patch_localization(
     patch_scores,
     frame_scores,
@@ -399,8 +510,16 @@ def evaluate_patch_localization(
     patch_size=16,
     image_size=128,
     gt_bboxes=None,
+    random_draws=20,
 ):
-    """Report PAUC/PAP and TIoU at several patch score thresholds."""
+    """
+    Report PAUC/PAP and TIoU at several patch score thresholds.
+
+    Spatial PAUC/PAP and TIoU are reported beside random_patch_baseline over
+    `random_draws` draws; 0 skips the baseline.
+    """
+    if gt_bboxes is not None:
+        gt_bboxes = boxes_to_array(gt_bboxes)
     pauc, pap, pap_trapezoid = compute_pauc_pap(patch_scores, frame_scores, patch_gt, patches_per_frame)
     print(f"PAUC: {pauc:.4f}, PAP: {pap:.4f}  (temporal-weighted, all test frames; "
           f"legacy trapezoidal PAP {pap_trapezoid:.4f})")
@@ -410,7 +529,18 @@ def evaluate_patch_localization(
 
     results = {"pauc": pauc, "pap": pap, "pap_trapezoid_legacy": pap_trapezoid,
                "spatial_pauc": s_pauc, "spatial_pap": s_pap,
-               "spatial_pap_chance": pos_rate, "tiou": {}}
+               "spatial_pap_chance": pos_rate, "anomaly_frames_only": bool(anomaly_frames_only),
+               "iou_mode": iou_mode, "n_frames": int(len(frame_scores)), "tiou": {}}
+    if random_draws:
+        rand = results["random"] = random_patch_baseline(
+            patch_scores, frame_scores, patch_gt, frames_count_per_video, video_names,
+            temporal_threshold, patches_per_frame, patch_thresholds, n_draws=random_draws,
+            gt_bboxes=gt_bboxes, anomaly_frames_only=anomaly_frames_only,
+            iou_mode=iou_mode, patch_size=patch_size, image_size=image_size,
+        )
+        print(f"  random patches ({random_draws} draws): "
+              f"spatial PAUC {rand['spatial_pauc']['mean']:.4f} +- {rand['spatial_pauc']['std']:.4f}, "
+              f"spatial PAP {rand['spatial_pap']['mean']:.4f} +- {rand['spatial_pap']['std']:.4f}")
     for thr in patch_thresholds:
         tiou, n = compute_tiou(
             patch_scores,
@@ -429,6 +559,10 @@ def evaluate_patch_localization(
         )
         mode = "anomaly frames" if anomaly_frames_only else "legacy"
         src = "json-gt" if (gt_bboxes is not None and iou_mode == "bbox") else "patch-gt"
-        print(f"TIoU-{iou_mode} (%) @ {thr} ({mode}, {src}): {tiou * 100:.4f}  [n={n}]")
+        line = f"TIoU-{iou_mode} (%) @ {thr} ({mode}, {src}): {tiou * 100:.4f}  [n={n}]"
+        if random_draws:
+            chance = rand["tiou"][thr]
+            line += f"  random patches {chance['mean'] * 100:.4f} +- {chance['std'] * 100:.4f}"
+        print(line)
         results["tiou"][thr] = tiou
     return results

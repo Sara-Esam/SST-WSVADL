@@ -28,9 +28,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from eval.patch_metrics import (
     add_bool_arg,
-    compute_bbox_iou,
     find_optimal_threshold_youden,
-    patches_to_bbox,
+    frame_ious,
+    shuffle_patches,
+    summarize_draws,
 )
 from sklearn.metrics import auc, average_precision_score, precision_recall_curve, roc_auc_score, roc_curve
 
@@ -139,22 +140,9 @@ def tiou_at(scores, gts, temporal_bin, patch_threshold=None, topk=None,
     anomaly_frames_only=False reproduces patch_evaluation_Liu_Ma.py: frames whose
     GT is empty stay in the mean and contribute 0. True drops them instead.
     """
-    ious = np.zeros(len(scores), dtype=np.float64)
     has_gt = gts.sum(axis=1) > 0
-
-    for i in range(len(scores)):
-        if not has_gt[i]:
-            continue
-        pred = binarize(scores[i], patch_threshold, topk)
-        if iou_mode == "bbox":
-            ious[i] = compute_bbox_iou(
-                patches_to_bbox(pred, PATCH_SIZE, IMAGE_SIZE),
-                patches_to_bbox(gts[i], PATCH_SIZE, IMAGE_SIZE),
-            )
-        else:
-            g = gts[i].astype(np.float64)
-            p = pred.astype(np.float64)
-            ious[i] = np.sum(p * g) / (np.sum(p + g - p * g) + 1e-6)
+    preds = np.stack([binarize(row, patch_threshold, topk) for row in scores])
+    ious = np.maximum(frame_ious(preds, gts, iou_mode, PATCH_SIZE, IMAGE_SIZE), 0.0)
 
     gated = ious * temporal_bin
     if anomaly_frames_only:
@@ -198,6 +186,8 @@ def main():
     add_bool_arg(p, "anomaly_frames_only", False,
                  help="Drop annotated frames with empty GT instead of scoring them 0 "
                       "(default False matches patch_evaluation_Liu_Ma.py)")
+    p.add_argument("--random_draws", type=int, default=20,
+                   help="Draws of the random-patch baseline (patches shuffled per video); 0 skips it")
     p.add_argument("--normalize", action="store_true",
                    help="Min-max normalize patch scores per frame before thresholding")
     p.add_argument("--videos_file", type=str, default=None,
@@ -205,6 +195,8 @@ def main():
                         "(e.g. the held-out half of the supervised probe split)")
     p.add_argument("--output", type=str, default=None, help="Write results to this JSON")
     args = p.parse_args()
+    if args.random_draws == 1:
+        p.error("--random_draws needs at least 2 draws to give a std, or 0 to skip the baseline")
 
     with open(args.frame_scores) as f:
         meta = json.load(f)
@@ -295,6 +287,10 @@ def main():
     print(f"Baselines (bbox TIoU_sub): full-frame box {full_frame * 100:.2f}%, "
           f"random top-10 {random_top10 * 100:.2f}%")
 
+    # The same maps with their patches shuffled per video (see shuffle_patches).
+    draw_rng = np.random.default_rng(0)
+    draws = [shuffle_patches(scores, videos, draw_rng) for _ in range(args.random_draws)]
+
     modes = ["bbox", "patch"] if args.iou_mode == "both" else [args.iou_mode]
     gating = "anomaly frames" if args.anomaly_frames_only else "legacy"
     results = {
@@ -318,25 +314,51 @@ def main():
         "anomaly_frames_only": bool(args.anomaly_frames_only),
         "tiou": {},
     }
+    if draws:
+        flat_gt = gts.reshape(-1)
+        rand = results["random"] = {
+            "n_draws": len(draws),
+            "spatial_auc_sub": summarize_draws([roc_auc_score(flat_gt, d.reshape(-1)) for d in draws]),
+            "spatial_ap_sub": summarize_draws(
+                [average_precision_score(flat_gt, d.reshape(-1)) for d in draws]),
+            "tiou": {},
+        }
+        print(f"Random patches ({len(draws)} draws): "
+              f"AUC_sub {rand['spatial_auc_sub']['mean']:.4f} +- {rand['spatial_auc_sub']['std']:.4f}, "
+              f"AP_sub {rand['spatial_ap_sub']['mean']:.4f} +- {rand['spatial_ap_sub']['std']:.4f}")
 
     thresholds = list(args.patch_thresholds)
     if not any(abs(t - opt_patch) < 1e-12 for t in thresholds):
         thresholds = [float(opt_patch)] + thresholds
 
+    def random_tiou(mode, kind, key, **select):
+        """Store the random-patch TIoU for one readout and return its printed form."""
+        if not draws:
+            return ""
+        chance = summarize_draws([
+            tiou_at(d, gts, temporal_bin, iou_mode=mode,
+                    anomaly_frames_only=args.anomaly_frames_only, **select)[0] for d in draws])
+        results["random"]["tiou"][mode][kind][key] = chance
+        return f"  random patches {chance['mean'] * 100:7.4f} +- {chance['std'] * 100:.4f}"
+
     for mode in modes:
         results["tiou"][mode] = {"threshold": {}, "topk": {}}
+        if draws:
+            results["random"]["tiou"][mode] = {"threshold": {}, "topk": {}}
         print(f"\n--- TIoU_sub ({mode} IoU, {gating}) ---")
         for thr in thresholds:
             tiou, n = tiou_at(scores, gts, temporal_bin, patch_threshold=thr,
                               iou_mode=mode, anomaly_frames_only=args.anomaly_frames_only)
             tag = " (Youden)" if abs(thr - opt_patch) < 1e-12 else ""
-            print(f"  thr {thr:<10.6g} : {tiou * 100:7.4f} %  [n={n}]{tag}")
+            chance = random_tiou(mode, "threshold", f"{thr:.6g}", patch_threshold=thr)
+            print(f"  thr {thr:<10.6g} : {tiou * 100:7.4f} %  [n={n}]{tag}{chance}")
             results["tiou"][mode]["threshold"][f"{thr:.6g}"] = tiou
 
         for k in args.topk or []:
             tiou, n = tiou_at(scores, gts, temporal_bin, topk=k,
                               iou_mode=mode, anomaly_frames_only=args.anomaly_frames_only)
-            print(f"  top-{k:<7d} : {tiou * 100:7.4f} %  [n={n}]")
+            chance = random_tiou(mode, "topk", str(k), topk=k)
+            print(f"  top-{k:<7d} : {tiou * 100:7.4f} %  [n={n}]{chance}")
             results["tiou"][mode]["topk"][str(k)] = tiou
 
     if args.output:

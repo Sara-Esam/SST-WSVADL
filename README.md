@@ -168,6 +168,20 @@ against each GT annotation file (original boxes vs overlap-quantized boxes).
 Eval protocol matches the paper (bbox IoU + temporal gate). The **0.25** column
 is the paper GT construction; `annotations/*_0.25_quantized.json` reproduces the same numbers as reconstructing GT boxes from the 0.25 patch maps.
 
+### Ground-truth alignment check
+
+Frame and patch GT arrays store the test videos back to back, `n_snippets * 16` frames
+each, in the order of `list/*_Test.list`. For UCF-Crime that is 1,109,824 frames, not the
+1,111,808 obtained by summing the raw counts in `list/UCF_Annotation.txt`: when slicing
+the array yourself, advance by `(count // 16) * 16` per video.
+
+Training-time evaluation and the scripts below stop with `GTAlignmentError`
+(`eval/gt_alignment.py`) if the video lengths do not sum to the GT length, a normal video
+has anomalous frames, or labels fall outside the annotated intervals. Frame-level GT must
+also cover those intervals; this part is skipped for MSAD, whose list has no intervals.
+
+Tests: `pip install pytest && python -m pytest tests`
+
 ### Running evaluation
 
 1. <code style="color : salmon">Temporal Detection:</code>Export temporal frame-level scores once (JSON) before running the patch-level evaluation in the next step:

@@ -26,6 +26,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from eval.gt_alignment import GTAlignmentError
 from eval.patch_metrics import (
     add_bool_arg,
     compute_bbox_iou,
@@ -101,6 +102,11 @@ def collect_subset(
             frame_scores[frame_cursor:frame_cursor + n_frames], dtype=np.float64
         )
         video_gt = np.asarray(gt_dict[gt_key_for(name, gt_dict)], dtype=np.uint8)
+
+        if len(video_gt) != len(subset_frames[key]) * PATCHES_PER_FRAME:
+            raise GTAlignmentError(
+                f"{name}: {len(video_gt)} GT patches for {len(subset_frames[key])} listed frames"
+            )
 
         # Annotation frame numbers are 1-indexed.
         indices = [int(f) - 1 for f in subset_frames[key]]

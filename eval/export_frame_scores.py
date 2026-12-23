@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from models import WSAD_temporal
 from data.datasets import UCFCrime, XDViolence, MSAD
+from eval.gt_alignment import check_gt_alignment, load_temporal_intervals
 from eval.patch_metrics import find_optimal_threshold_youden
 from utils.utils import set_seed
 
@@ -115,10 +116,17 @@ def main():
     gt_path = frame_gt_path(args.dataset, args.i3d, args.label_dir)
     if os.path.exists(gt_path):
         frame_gt = np.load(gt_path)
-        n = min(len(frame_gt), len(flat_scores))
-        fpr, tpr, _ = roc_curve(frame_gt[:n], flat_scores[:n])
+        if args.subset is not None:
+            frame_gt = frame_gt[:len(flat_scores)]
+        n_checked = check_gt_alignment(
+            frame_gt, pack["video_names"], pack["frames_count_per_video"],
+            [c == 0 for c in pack["cls_labels"]],
+            intervals=load_temporal_intervals(args.dataset),
+        )
+        print(f"GT alignment OK ({n_checked} videos compared with annotated intervals)")
+        fpr, tpr, _ = roc_curve(frame_gt, flat_scores)
         print(f"Frame AUC: {auc(fpr, tpr):.4f}")
-        optimal_threshold = find_optimal_threshold_youden(frame_gt[:n], flat_scores[:n])
+        optimal_threshold = find_optimal_threshold_youden(frame_gt, flat_scores)
     else:
         print(f"Warning: missing {gt_path}; optimal_threshold set to 0.5")
         optimal_threshold = 0.5

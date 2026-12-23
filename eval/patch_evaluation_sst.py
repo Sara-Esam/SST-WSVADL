@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from models import WSVAD_spatial, DTFEModel
 from data.datasets import UCFCrime, XDViolence, MSAD
+from eval.gt_alignment import check_patch_gt_alignment
 from eval.patch_metrics import (
     DEFAULT_BBOX_ANNOTATIONS,
     add_bool_arg,
@@ -446,9 +447,12 @@ def main():
 
     patch_gt = load_patch_gt(args.patch_gt)
     expected = int(np.sum(frames_count)) * PATCHES_PER_FRAME
-    if len(patch_gt) < expected:
-        raise ValueError(f"patch_gt length {len(patch_gt)} < expected {expected}")
-    patch_gt = patch_gt[:expected]
+    if args.subset is not None:
+        patch_gt = patch_gt[:expected]
+    check_patch_gt_alignment(
+        patch_gt, PATCHES_PER_FRAME, video_names, frames_count,
+        load_bbox_annotations(args.bbox_annotations or DEFAULT_BBOX_ANNOTATIONS[args.dataset]),
+    )
     if len(patch_predictions) != expected:
         raise ValueError(f"patch_preds length {len(patch_predictions)} != expected {expected}")
 

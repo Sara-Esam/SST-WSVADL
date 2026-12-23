@@ -21,6 +21,7 @@ from models import WSAD_temporal, WSVAD_spatial, DTFEModel
 from models.pretrained import load_videomae_into_dtfe, freeze_dtfe_backbone
 from losses.vad_loss import AD_Loss, SpatialAD_Loss
 from data.datasets import UCFCrime, XDViolence, MSAD, PoM
+from eval.gt_alignment import GTAlignmentError
 from eval.test import test
 from utils.utils import set_seed, save_best_record
 from utils.training_utils import two_stage_train
@@ -214,6 +215,8 @@ def main():
                                   os.path.join(config.model_path, f"dtfe_model_{config.seed}.pkl"))
                     torch.save(spatial_urdmu.state_dict(),
                               os.path.join(config.model_path, f"spatial_urdmu_model_{config.seed}.pkl"))
+            except GTAlignmentError:
+                raise  # every AUC, and the checkpoint picked by it, would be wrong
             except Exception as e:
                 print(f"Error in evaluation: {e}")
     

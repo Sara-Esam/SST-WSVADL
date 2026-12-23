@@ -18,6 +18,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from eval.gt_alignment import check_patch_gt_alignment, load_reference_boxes
 from eval.patch_metrics import (
     DEFAULT_BBOX_ANNOTATIONS,
     add_bool_arg,
@@ -127,9 +128,10 @@ def main():
             f"patch_preds length {len(patch_preds)} != expected {expected_patches} "
             f"(sum(frames)={int(np.sum(frames_count))} x {patches_per_frame})"
         )
-    if len(patch_gt) < expected_patches:
-        raise ValueError(f"patch_gt length {len(patch_gt)} < expected {expected_patches}")
-    patch_gt = patch_gt[:expected_patches]
+    check_patch_gt_alignment(
+        patch_gt, patches_per_frame, video_names, frames_count,
+        load_reference_boxes(args.bbox_annotations, DEFAULT_BBOX_ANNOTATIONS[args.dataset]),
+    )
 
     if len(frame_scores) != int(np.sum(frames_count)):
         raise ValueError(

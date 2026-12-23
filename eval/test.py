@@ -5,6 +5,8 @@ import torch
 import numpy as np
 from sklearn.metrics import roc_curve, auc, precision_recall_curve
 import warnings
+
+from eval.gt_alignment import check_gt_alignment, load_temporal_intervals
 warnings.filterwarnings("ignore")
 
 
@@ -29,6 +31,8 @@ def test(net, config, wind, test_loader, test_info, step, model_file=None,
         frame_gt = np.load(test_file)
 
         frame_predict = None
+        video_names = []
+        frames_count = []
         cls_label = []
         cls_pre = []
         temp_predict = torch.zeros((0)).cuda()
@@ -48,12 +52,19 @@ def test(net, config, wind, test_loader, test_info, step, model_file=None,
             a_predict = temp_predict.mean(0).cpu().numpy()
             n = 16
             fpre_ = np.repeat(a_predict, n)
+            video_names.append(name[0] if isinstance(name, (list, tuple)) else str(name))
+            frames_count.append(len(fpre_))
             if frame_predict is None:
                 frame_predict = fpre_
             else:
                 frame_predict = np.concatenate([frame_predict, fpre_])
             temp_predict = torch.zeros((0)).cuda()
         
+        check_gt_alignment(
+            frame_gt, video_names, frames_count, [c == 0 for c in cls_label],
+            intervals=load_temporal_intervals(config.dataset),
+        )
+
         fpr, tpr, _ = roc_curve(frame_gt, frame_predict)
         auc_score = auc(fpr, tpr)
 
